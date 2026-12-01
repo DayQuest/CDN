@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -94,7 +95,7 @@ func (h *VideoHandler) GetVideoMetadata(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	videoID := strings.TrimSuffix(videoName, ".mp4")
+	videoID := storage.VideoID(videoName)
 	status, err := h.db.GetVideoStatus(videoID)
 	if err != nil {
 		log.Printf("Error checking video status: %v", err)
@@ -143,7 +144,7 @@ func (h *VideoHandler) GetVideoMetadata(w http.ResponseWriter, r *http.Request) 
 	case database.StatusCompleted:
 	}
 
-	obj, err := h.storage.StatVideo(r.Context(), videoName)
+	videoName, obj, err := h.statPublished(r.Context(), videoName)
 	if err != nil {
 		log.Printf("Error getting video info: %v", err)
 		w.Header().Set("Content-Type", "application/json")
@@ -198,7 +199,7 @@ func (h *VideoHandler) StreamVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	obj, err := h.storage.StatVideo(ctx, videoName)
+	videoName, obj, err := h.statPublished(ctx, videoName)
 	if err != nil {
 		log.Printf("Error getting video info: %v", err)
 		http.Error(w, "Video not found", http.StatusNotFound)
@@ -208,12 +209,28 @@ func (h *VideoHandler) StreamVideo(w http.ResponseWriter, r *http.Request) {
 	h.streamVideoFile(w, r, videoName, obj)
 }
 
+// statPublished finds a processed video for any requested name ("<id>",
+// "<id>.mov", "<id>.mp4"). Processed videos are stored as "<id>.mp4"; the
+// requested name itself is tried second, for files stored before that rule.
+// Callers must run the moderation gate first; this only resolves the file.
+func (h *VideoHandler) statPublished(ctx context.Context, requested string) (string, storage.ObjectInfo, error) {
+	key := storage.TranscodedKey(requested)
+	obj, err := h.storage.StatVideo(ctx, key)
+	if err == nil || key == requested {
+		return key, obj, err
+	}
+	if legacy, legacyErr := h.storage.StatVideo(ctx, requested); legacyErr == nil {
+		return requested, legacy, nil
+	}
+	return key, obj, err
+}
+
 func (h *VideoHandler) isPubliclyStreamable(videoName string) bool {
 	if h.db == nil {
 		log.Printf("Refusing to stream %s: no status database configured", videoName)
 		return false
 	}
-	videoID := strings.TrimSuffix(videoName, ".mp4")
+	videoID := storage.VideoID(videoName)
 	status, err := h.db.GetVideoStatus(videoID)
 	if err != nil {
 		log.Printf("Refusing to stream %s: status lookup failed: %v", videoName, err)

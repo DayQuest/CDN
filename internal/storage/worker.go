@@ -258,7 +258,8 @@ func (vp *VideoProcessor) processVideo(ctx context.Context, obj minio.ObjectInfo
     _, err = vp.storage.PutObject(
         ctx,
         vp.storage.videosBucket,
-        obj.Key,
+        // Always "<id>.mp4": the output is MP4 whatever the upload was (.mov, .webm).
+        TranscodedKey(obj.Key),
         compressedFileReader,
         -1,
         minio.PutObjectOptions{ContentType: "video/mp4"},

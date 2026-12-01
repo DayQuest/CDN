@@ -50,6 +50,21 @@ func TestIsPubliclyStreamableOnlyForActiveVideos(t *testing.T) {
 	}
 }
 
+func TestIsPubliclyStreamableLooksUpTheIdForAnyExtension(t *testing.T) {
+	// iPhone uploads are .mov; the status lookup must still use the bare id.
+	for _, name := range []string{"abc.mov", "abc.mp4", "abc"} {
+		lookup := &fakeStatusLookup{status: database.StatusCompleted}
+		h := &VideoHandler{db: lookup}
+
+		if !h.isPubliclyStreamable(name) {
+			t.Fatalf("%s: expected ACTIVE video to be streamable", name)
+		}
+		if lookup.gotKey != "abc" {
+			t.Fatalf("%s: lookup key = %q, want abc", name, lookup.gotKey)
+		}
+	}
+}
+
 func TestIsPubliclyStreamableWithoutDatabaseFailsClosed(t *testing.T) {
 	h := NewVideoHandler(nil, nil, nil)
 	if h.isPubliclyStreamable("abc.mp4") {
