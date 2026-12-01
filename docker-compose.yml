@@ -1,14 +1,15 @@
 services:
   minio:
-    image: minio/minio
+    image: cgr.dev/chainguard/minio:latest
+    user: "0:0"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${BIND_ADDR:-127.0.0.1}:9000:9000"
+      - "${BIND_ADDR:-127.0.0.1}:9001:9001"
     container_name: dayquest-minio
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
-    command: minio server --console-address ":9001" /data
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}"
+    command: server --console-address ":9001" /data
     volumes:
       - minio_data:/data
     networks:
@@ -20,23 +21,30 @@ services:
       dockerfile: Dockerfile
     container_name: dayquest-cdn
     ports:
-      - "${SERVER_PORT}:${SERVER_PORT}"
+      - "${BIND_ADDR:-127.0.0.1}:${SERVER_PORT:-8090}:${SERVER_PORT:-8090}"
     environment:
       STORAGE_TYPE: "minio"
-      MINIO_ENDPOINT: "${MINIO_ENDPOINT}"
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
-      RAW_VIDEOS_BUCKET: "${RAW_VIDEOS_BUCKET}"
+      MINIO_ENDPOINT: "${MINIO_ENDPOINT:-minio:9000}"
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}"
+      RAW_VIDEOS_BUCKET: "${RAW_VIDEOS_BUCKET:-raw-videos}"
       DATABASE_DSN: "${DATABASE_DSN}"
-      VIDEOS_BUCKET: "${VIDEOS_BUCKET}"
-      FAILED_BUCKET: "${FAILED_BUCKET}"
-      SERVER_PORT: "${SERVER_PORT}"
-      THUMBNAIL_BUCKET: "${THUMBNAIL_BUCKET}"
+      VIDEOS_BUCKET: "${VIDEOS_BUCKET:-videos}"
+      FAILED_BUCKET: "${FAILED_BUCKET:-failed-videos}"
+      SERVER_PORT: "${SERVER_PORT:-8090}"
+      THUMBNAIL_BUCKET: "${THUMBNAIL_BUCKET:-thumbnails}"
+      PROFILE_IMAGE_BUCKET: "${PROFILE_IMAGE_BUCKET:-profile-pictures}"
     depends_on:
       - minio
     pull_policy: build
     networks:
       - dayquest-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:${SERVER_PORT:-8090}/ping || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 
 volumes:

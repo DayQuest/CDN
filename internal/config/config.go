@@ -19,6 +19,10 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
+	profileImageBucket := os.Getenv("PROFILE_IMAGE_BUCKET")
+	if profileImageBucket == "" {
+		profileImageBucket = "profile-pictures"
+	}
 	cfg := &Config{
 		ServerPort:         os.Getenv("SERVER_PORT"),
 		MinioEndpoint:      os.Getenv("MINIO_ENDPOINT"),
@@ -29,7 +33,7 @@ func Load() (*Config, error) {
 		FailedBucket:       os.Getenv("FAILED_BUCKET"),
 		DatabaseDSN:        os.Getenv("DATABASE_DSN"),
 		ThumbnailBucket:    os.Getenv("THUMBNAIL_BUCKET"),
-		ProfileImageBucket: "profile-images",
+		ProfileImageBucket: profileImageBucket,
 	}
 
 	return cfg, cfg.validate()

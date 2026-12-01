@@ -16,6 +16,7 @@ WORKDIR /root/
 RUN apk add --no-cache ffmpeg
 
 COPY --from=builder /app/main .
+COPY --from=builder /app/static ./static
 
 EXPOSE ${SERVER_PORT}
 

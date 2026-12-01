@@ -17,10 +17,16 @@ import (
 	"github.com/gorilla/mux"
 )
 
+// videoStatusLookup is the part of the database the handler needs; an
+// interface so the moderation gate can be tested without Postgres.
+type videoStatusLookup interface {
+	GetVideoStatus(videoKey string) (database.VideoStatus, error)
+}
+
 type VideoHandler struct {
 	storage storage.Storage
 	config  *config.Config
-	db      *database.DBHandler
+	db      videoStatusLookup
 }
 
 type seekableReadCloser struct {
@@ -46,11 +52,16 @@ func (s *seekableReadCloser) Seek(offset int64, whence int) (int64, error) {
 }
 
 func NewVideoHandler(storage storage.Storage, cfg *config.Config, db *database.DBHandler) *VideoHandler {
-	return &VideoHandler{
+	h := &VideoHandler{
 		storage: storage,
 		config:  cfg,
-		db:      db,
 	}
+	// Keep the interface truly nil for a nil pointer, so isPubliclyStreamable
+	// fails closed instead of panicking on a nil receiver.
+	if db != nil {
+		h.db = db
+	}
+	return h
 }
 
 func (h *VideoHandler) GetVideoMetadata(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +189,15 @@ func (h *VideoHandler) StreamVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Moderation gate: only videos whose video-service status is ACTIVE are
+	// public. Hidden (UNDER_REVIEW), BLOCKED, DELETED, still-processing and
+	// unknown videos answer 404, same as a missing file, so a direct CDN URL
+	// can't bypass a moderator's hide. Lookup errors fail closed.
+	if !h.isPubliclyStreamable(videoName) {
+		http.Error(w, "Video not found", http.StatusNotFound)
+		return
+	}
+
 	obj, err := h.storage.StatVideo(ctx, videoName)
 	if err != nil {
 		log.Printf("Error getting video info: %v", err)
@@ -186,6 +206,20 @@ func (h *VideoHandler) StreamVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.streamVideoFile(w, r, videoName, obj)
+}
+
+func (h *VideoHandler) isPubliclyStreamable(videoName string) bool {
+	if h.db == nil {
+		log.Printf("Refusing to stream %s: no status database configured", videoName)
+		return false
+	}
+	videoID := strings.TrimSuffix(videoName, ".mp4")
+	status, err := h.db.GetVideoStatus(videoID)
+	if err != nil {
+		log.Printf("Refusing to stream %s: status lookup failed: %v", videoName, err)
+		return false
+	}
+	return status == database.StatusCompleted
 }
 
 func (h *VideoHandler) streamVideoFile(w http.ResponseWriter, r *http.Request, videoName string, obj storage.ObjectInfo) {

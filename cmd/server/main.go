@@ -56,27 +56,20 @@ func main() {
 	thumbnailHandlerInstance := handlers.NewThumbnailHandler(storageClient)
 	thumbnailPathSubrouter.HandleFunc("/{thumbnail}", thumbnailHandlerInstance.GetThumbnail).Methods("GET")
 
+	thumbnailsPathSubrouter := router.PathPrefix("/thumbnails").Subrouter()
+	thumbnailsPathSubrouter.HandleFunc("/{thumbnail}", thumbnailHandlerInstance.GetThumbnail).Methods("GET")
+
+	// CDN routes for badges
+	router.HandleFunc("/badges/{id}", handlers.BadgeHandler).Methods("GET")
+
 	// CDN routes for profile pictures
 	profileHandler := handlers.NewProfileHandler(storageClient)
 	router.HandleFunc("/profile-pictures/{username}", profileHandler.GetProfileImage).Methods("GET")
 
-	// Configure CORS
-	router.Use(mux.CORSMethodMiddleware(router))
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
-
+	// Wrap the entire mux with CORS middleware so OPTIONS preflights succeed
+	// even on routes registered only for GET.
 	srv := &http.Server{
-		Handler:           router,
+		Handler:           corsMiddleware(router),
 		Addr:             ":" + cfg.ServerPort,
 		WriteTimeout:      30 * time.Second,  // Increased for large video chunks
 		ReadTimeout:      30 * time.Second,
@@ -91,7 +84,8 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
-	processor := storage.NewVideoProcessor(storageClient, db, 3)
+	// Transcodes are the CPU hog: keep few in parallel (CDN_TRANSCODE_WORKERS, default 2).
+	processor := storage.NewVideoProcessor(storageClient, db, storage.WorkerCountFromEnv())
 	ctx, cancel := context.WithCancel(context.Background())
 	go processor.Start(ctx)
 
@@ -115,4 +109,18 @@ func main() {
 	}
 
 	log.Println("server and video processor stopped successfully.")
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
