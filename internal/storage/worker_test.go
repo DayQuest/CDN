@@ -12,12 +12,15 @@ import (
 )
 
 func TestTranscodeArgsCapDurationWidthAndThreads(t *testing.T) {
-	args := strings.Join(transcodeArgs("in.mov", "out.mp4", TranscodeLimits{MaxSeconds: 90, Threads: 2}), " ")
+	args := strings.Join(transcodeArgs("in.mov", "out.mp4", TranscodeLimits{MaxSeconds: 90, Threads: 2}, nil, true), " ")
 
-	for _, want := range []string{"-t 90", "scale='min(1080,iw)':-2", "-threads 2", "-pix_fmt yuv420p", "-nostdin"} {
+	for _, want := range []string{"-t 90", "scale='min(1080,iw)':-2", "-threads 2", "-pix_fmt yuv420p", "-nostdin", "-c:a aac"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("ffmpeg args %q missing %q", args, want)
 		}
+	}
+	if strings.Contains(args, "-ss") || strings.Contains(args, "filter_complex") {
+		t.Errorf("unedited upload must not seek or filter: %q", args)
 	}
 }
 
@@ -67,7 +70,7 @@ func TestTranscodeTrimsAndDownscalesWithRealFfmpeg(t *testing.T) {
 	}
 
 	vp := &VideoProcessor{limits: TranscodeLimits{MaxSeconds: 2, Timeout: time.Minute, Threads: 2}}
-	output, err := vp.compressAndConvertVideo(context.Background(), input)
+	output, err := vp.compressAndConvertVideo(context.Background(), input, nil)
 	if err != nil {
 		t.Fatalf("transcode: %v", err)
 	}
@@ -99,7 +102,38 @@ func TestTranscodeRejectsGarbageWithRealFfmpeg(t *testing.T) {
 	}
 
 	vp := &VideoProcessor{limits: TranscodeLimits{MaxSeconds: 2, Timeout: time.Minute, Threads: 1}}
-	if _, err := vp.compressAndConvertVideo(context.Background(), input); err == nil {
+	if _, err := vp.compressAndConvertVideo(context.Background(), input, nil); err == nil {
 		t.Fatal("expected ffmpeg to fail on garbage input")
+	}
+}
+
+// Runs real ffmpeg: a 1s..3s trim of a 4s clip comes out ~2s long.
+func TestTranscodeAppliesTrimWithRealFfmpeg(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	input := filepath.Join(dir, "in.mp4")
+	gen := exec.Command("ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25",
+		"-t", "4", "-pix_fmt", "yuv420p", input)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("generate input: %v\n%s", err, out)
+	}
+
+	vp := &VideoProcessor{limits: TranscodeLimits{MaxSeconds: 90, Timeout: time.Minute, Threads: 2}}
+	output, err := vp.compressAndConvertVideo(context.Background(), input, &Edit{Segments: []Segment{{Start: 1, End: 3}}})
+	if err != nil {
+		t.Fatalf("transcode: %v", err)
+	}
+	defer os.Remove(output)
+
+	probe, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
+		"-of", "default=nw=1:nk=1", output).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	duration, _ := strconv.ParseFloat(strings.TrimSpace(string(probe)), 64)
+	if duration < 1.8 || duration > 2.2 {
+		t.Errorf("duration = %.2fs, want ~2s after trimming 1s..3s", duration)
 	}
 }

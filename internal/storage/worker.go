@@ -242,7 +242,16 @@ func (vp *VideoProcessor) processVideo(ctx context.Context, obj minio.ObjectInfo
         return fmt.Errorf("failed to write to temp file: %w", err)
     }
 
-    compressedFile, err := vp.compressAndConvertVideo(ctx, tmpPath)
+    // The cut the user made in the app rides along as object metadata.
+    // Listing doesn't return metadata, so stat the object; no stat means no edit.
+    var edit *Edit
+    if stat, statErr := vp.storage.GetStats(ctx, vp.storage.rawVideosBucket, obj.Key); statErr == nil {
+        edit = EditFromMetadata(stat.UserMetadata)
+    } else {
+        log.Printf("Could not read edit metadata for %s, transcoding uncut: %v", obj.Key, statErr)
+    }
+
+    compressedFile, err := vp.compressAndConvertVideo(ctx, tmpPath, edit)
     if err != nil {
         // ffmpeg rejecting or timing out on a file is deterministic: don't retry.
         return fmt.Errorf("%w: %v", errUnprocessable, err)
@@ -296,36 +305,19 @@ func (vp *VideoProcessor) processVideo(ctx context.Context, obj minio.ObjectInfo
 // errUnprocessable marks failures that retrying won't fix (bad or hostile input).
 var errUnprocessable = errors.New("video cannot be processed")
 
-// transcodeArgs builds the ffmpeg call: browser-safe H.264/AAC, trimmed to
-// maxSeconds, width capped at 1080 px (a 4K or oversized input can't blow up
-// CPU and storage), bounded threads.
-func transcodeArgs(inputPath, outputPath string, limits TranscodeLimits) []string {
-    return []string{
-        "-nostdin", "-y",
-        "-i", inputPath,
-        "-t", strconv.Itoa(limits.MaxSeconds),
-        "-vf", "scale='min(1080,iw)':-2",
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-preset", "fast",
-        "-crf", "23",
-        "-threads", strconv.Itoa(limits.Threads),
-        "-c:a", "aac",
-        "-b:a", "96k",
-        "-ar", "44100",
-        "-f", "mp4",
-        "-movflags", "+faststart",
-        outputPath,
-    }
-}
-
-func (vp *VideoProcessor) compressAndConvertVideo(ctx context.Context, inputPath string) (string, error) {
+func (vp *VideoProcessor) compressAndConvertVideo(ctx context.Context, inputPath string, edit *Edit) (string, error) {
     outputPath := fmt.Sprintf("%s-compressed.mp4", inputPath)
 
     runCtx, cancel := context.WithTimeout(ctx, vp.limits.Timeout)
     defer cancel()
 
-    output, err := exec.CommandContext(runCtx, "ffmpeg", transcodeArgs(inputPath, outputPath, vp.limits)...).CombinedOutput()
+    // Only the multi-part filter graph needs to know about sound up front.
+    hasAudio := true
+    if edit != nil && len(edit.Segments) > 1 && !edit.Mute {
+        hasAudio = hasAudioStream(runCtx, inputPath)
+    }
+
+    output, err := exec.CommandContext(runCtx, "ffmpeg", transcodeArgs(inputPath, outputPath, vp.limits, edit, hasAudio)...).CombinedOutput()
     if runCtx.Err() == context.DeadlineExceeded {
         os.Remove(outputPath)
         return "", fmt.Errorf("ffmpeg timed out after %s", vp.limits.Timeout)
